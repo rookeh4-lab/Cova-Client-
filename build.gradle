@@ -1,0 +1,223 @@
+plugins {
+    id 'fabric-loom' version "${loom_version}"
+}
+
+group = 'cc.per'
+version = ''
+base { archivesName = 'custom-crosshair-mod-v1.6.4-fabric-mc1.21.11-base' }
+
+repositories {
+    maven { url = 'https://maven.fabricmc.net/' }
+    mavenCentral()
+}
+
+sourceSets {
+    tools {
+        java {
+            srcDir 'tools/obfuscator'
+        }
+    }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${minecraft_version}"
+    mappings "net.fabricmc:yarn:${yarn_mappings}:v2"
+    modImplementation "net.fabricmc:fabric-loader:${loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
+    implementation files('src/main/resources/META-INF/jars/orbit-0.2.4.jar', 'src/main/resources/META-INF/jars/norbit-1.2.0.jar')
+
+    toolsImplementation 'org.ow2.asm:asm:9.7.1'
+    toolsImplementation 'org.ow2.asm:asm-tree:9.7.1'
+    toolsImplementation 'org.ow2.asm:asm-commons:9.7.1'
+
+    testImplementation "net.fabricmc:fabric-loader-junit:${loader_version}"
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.0'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+loom {
+    accessWidenerPath = file("src/main/resources/per.accesswidener")
+    mixin {
+        useLegacyMixinAp = true
+        defaultRefmapName = 'per.refmap.json'
+    }
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 21
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['-Xmaxerrs', '10000', '-proc:none']
+}
+
+tasks.withType(ProcessResources).configureEach {
+    exclude 'credits.txt', '**/credits.txt', '**/*.md', '**/*.txt'
+    exclude '**/visuals/**', '**/capes/**', '**/crown_logo_raw.png', '**/*-msdf.png'
+    exclude '**/cova_mark.png', '**/555_entitlement.json'
+    exclude '**/textures/sky/**', '**/*sky*.png', '**/*sky*.jpg'
+    exclude '**/assets/per/icon.png'
+    exclude 'preftige_crosshair.mixins.json', 'preftige_mobile.mixins.json', 'preftige_mobile.refmap.json'
+    exclude '**/assets/perftige/**', '**/assets/preftige_mobile/**', '**/assets/ghostclient/**', '**/assets/555/**'
+}
+
+tasks.withType(Jar).configureEach {
+    includeEmptyDirs = false
+    exclude 'credits.txt', '**/credits.txt', '**/*.java', '**/*.kt', '**/*.groovy', '**/*.md', '**/*.txt'
+    exclude '**/visuals/**', '**/capes/**', '**/crown_logo_raw.png', '**/*-msdf.png'
+    exclude '**/cova_mark.png', '**/555_entitlement.json'
+    exclude '**/textures/sky/**', '**/*sky*.png', '**/*sky*.jpg'
+    exclude '**/assets/per/icon.png'
+    exclude 'preftige_crosshair.mixins.json', 'preftige_mobile.mixins.json', 'preftige_mobile.refmap.json'
+    exclude '**/assets/perftige/**', '**/assets/preftige_mobile/**', '**/assets/ghostclient/**', '**/assets/555/**'
+}
+
+def clientVer = project.findProperty('clientVersion') ?: '2.2.7'
+def clientBuild = project.findProperty('buildNumber') ?: '22'
+def bootstrapMetadata = new Properties()
+file("src/main/resources/assets/crosshairaddons/version.properties").withInputStream { bootstrapMetadata.load(it) }
+def bootstrapVersion = bootstrapMetadata.getProperty("bootstrap.version", "2.2.7")
+def minBootstrapVersion = bootstrapMetadata.getProperty("bootstrap.min.version", "2.2.0")
+def releaseJarProvider = layout.buildDirectory.file("libs/custom-crosshair-mod-v1.6.4-fabric-mc1.21.11.jar")
+def runtimeJarProvider = layout.buildDirectory.file("libs/custom-crosshair-runtime-${clientVer}-b${clientBuild}.jar")
+def hostModJar = file("libs/custom-crosshair-mod-v1.6.4-fabric-mc1.21.11.jar")
+
+tasks.register('obfuscateRelease', JavaExec) {
+    group = 'build'
+    description = 'Packages split permanent Bootstrap JAR + standalone OTA Runtime JAR.'
+    dependsOn remapJar, compileToolsJava
+    classpath = sourceSets.tools.runtimeClasspath + sourceSets.main.compileClasspath
+    mainClass = 'cc.per.obf.BytecodeObfuscator'
+    doFirst {
+        args = [
+            remapJar.archiveFile.get().asFile.absolutePath,
+            releaseJarProvider.get().asFile.absolutePath,
+            hostModJar.absolutePath,
+            runtimeJarProvider.get().asFile.absolutePath,
+            clientVer.toString(),
+            clientBuild.toString()
+        ]
+    }
+}
+
+tasks.register('verifyRelease', JavaExec) {
+    group = 'verification'
+    description = 'Audits the Bootstrap JAR and Runtime OTA JAR for structural security and absence of leaks.'
+    dependsOn obfuscateRelease, compileToolsJava
+    classpath = sourceSets.tools.runtimeClasspath + sourceSets.main.compileClasspath
+    mainClass = 'cc.per.obf.ReleaseVerifier'
+    doFirst {
+        args = [
+            releaseJarProvider.get().asFile.absolutePath,
+            remapJar.archiveFile.get().asFile.absolutePath,
+            runtimeJarProvider.get().asFile.absolutePath
+        ]
+    }
+}
+
+tasks.register('buildRuntimeRelease') {
+    group = 'build'
+    description = 'Builds only the updated OTA Runtime JAR + Bootstrap release.'
+    dependsOn release
+    doLast {
+        println "Runtime OTA Artifact: ${runtimeJarProvider.get().asFile.absolutePath}"
+    }
+}
+
+tasks.register('publishOta', Exec) {
+    group = 'distribution'
+    description = 'Builds and publishes the updated OTA Runtime JAR directly to Supabase so clients auto-update without replacing mods/*.jar.'
+    dependsOn release
+    workingDir projectDir
+    doFirst {
+        commandLine 'node', 'scripts/publish-runtime-ota.mjs',
+            '--version', clientVer.toString(),
+            '--build', clientBuild.toString(),
+            '--bootstrap', minBootstrapVersion,
+            '--jar', runtimeJarProvider.get().asFile.absolutePath
+    }
+}
+
+tasks.register('buildTrailerDevJar', Copy) {
+    group = 'build'
+    description = 'Builds an unobfuscated development JAR containing isolated cc.per.trailer recording tools (never for release).'
+    dependsOn remapJar
+    from remapJar.archiveFile
+    into layout.buildDirectory.dir("libs")
+    rename { "custom-crosshair-mod-trailer-dev.jar" }
+}
+
+tasks.register('syncWebsiteJar', Exec) {
+    group = 'distribution'
+    description = 'Syncs the latest release JAR, SHA-256, and version metadata to ghost-builder/public/downloads.'
+    workingDir projectDir
+    doFirst {
+        commandLine 'node', 'scripts/sync-website-jar.mjs',
+            '--version', clientVer.toString(),
+            '--build', clientBuild.toString()
+    }
+}
+
+tasks.register('release') {
+    group = 'build'
+    description = 'Builds, remaps, obfuscates, and verifies the maximum-security release JAR, leaving strictly a single output JAR.'
+    dependsOn remapJar, obfuscateRelease, verifyRelease
+    finalizedBy syncWebsiteJar
+    doLast {
+        def libsDir = layout.buildDirectory.dir("libs").get().asFile
+        def targetJar = releaseJarProvider.get().asFile
+        if (libsDir.exists()) {
+            libsDir.listFiles().each { File file ->
+                if (file.isFile() && file.name.endsWith('-dev.jar')) {
+                    println "Cleaning intermediate build JAR: ${file.name}"
+                    file.delete()
+                }
+            }
+        }
+        println ""
+        println "================================================================"
+        println "Custom Crosshair Mod release ready!"
+        println "Protected Distributable: ${targetJar.absolutePath}"
+        println "================================================================"
+    }
+}
+
+tasks.named('test', Test) {
+    useJUnitPlatform()
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        showStandardStreams = true
+        exceptionFormat = 'full'
+    }
+}
+
+// Ensure standard build and assemble also finalize to produce only the single release jar
+tasks.named('build') {
+    finalizedBy release
+}
+
+// Opt-in Fabric Loom client run configuration for recording the cinematic trailer.
+if (providers.gradleProperty('trailer').isPresent()) {
+    loom {
+        runs {
+            trailerClient {
+                client()
+                runDir 'run-trailer'
+                vmArg '-Dcova.trailer.enabled=true'
+                if (providers.gradleProperty('trailerCapture').isPresent()) {
+                    vmArg "-Dcova.trailer.capture=${providers.gradleProperty('trailerCapture').get()}"
+                }
+                if (providers.gradleProperty('trailerWorld').isPresent()) {
+                    programArgs '--quickPlaySingleplayer', providers.gradleProperty('trailerWorld').get()
+                }
+            }
+        }
+    }
+}
+
+apply from: 'gradle/cova-trailer.gradle'
+
+

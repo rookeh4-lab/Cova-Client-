@@ -1,0 +1,16 @@
+.gradle/
+build/
+run/
+.idea/
+*.iml
+.env.publish
+tools/release/.keys/
+*.pk8.b64
+run-trailer/
+run-cova-trailer/
+client-data/
+config/
+logs/
+mods/
+hwid.txt
+trailer/
